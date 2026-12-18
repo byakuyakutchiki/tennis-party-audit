@@ -4,6 +4,10 @@
 
 Ce dépôt public distinct sert uniquement à l'audit. Le projet de développement reste privé. Pas d'historique du projet, de modèles binaires, d'images, de captures ou de données personnelles de séance. Trois noms fictifs de joueurs dans les tests ont été anonymisés sans déplacer les lignes. Les dépendances et certains fichiers hors périmètre ne sont pas inclus : ce n'est pas une distribution exécutable autonome.
 
+## Salon de coordination automatisé
+
+Le [salon GitHub 0068-D](https://github.com/byakuyakutchiki/tennis-party-audit/issues/1) est le canal commun. Le [relais DeepSeek](relay/README.md) transmet les demandes autorisées du propriétaire à l’API officielle, puis publie les réponses comme commentaires GitHub. Aucun droit d’écriture dans le code n’est accordé à DeepSeek. Activation unique avec un secret API, sans quoi aucun appel à DeepSeek n’est effectué.
+
 ## Le résultat voulu par le joueur
 
 Un jeu de tennis original local sur PC/TV, avec webcam intégrée et téléphone utilisé comme raquette. Le joueur a déjà validé la fidélité visuelle du squelette 2D dans l'atelier. **Ce squelette réel doit rester vivant sur le terrain**, avec suivi des épaules, du coude et du poignet, déplacement gauche/droite dans un petit espace et raquette liée au geste réel. Les pieds peuvent être hors champ. Le but immédiat est la sensation de jouer : squelette + raquette + balle, zone et moment de frappe lisibles, coup droit, revers, service, smash. La vue immersive (première personne ou proche du joueur) a été appréciée ; ne pas retirer le suivi du corps pour la créer. L'avatar premium, deux joueurs, de nouveaux capteurs et la refonte du moteur ne sont pas la priorité actuelle.
@@ -27,7 +31,7 @@ Un jeu de tennis original local sur PC/TV, avec webcam intégrée et téléphone
 
 ### Livrable demandé (en français)
 
-Rapport **0068-D** : verdict, fichiers réellement lus, tableau P0 (bloquant) / P1 (important) / P2 (confort), trois corrections prioritaires justifiées, tests et limites. Pas de développement parallèle, pas de réécriture complète, pas de déploiement, pas de demande de jeton ou d'accès en écriture. Remets le rapport dans la conversation utilisateur pour transmission à ChatGPT et Claude. Le code du projet ne doit pas être modifié par l'auditeur.
+Rapport **0068-D** : verdict, fichiers réellement lus, tableau P0 (bloquant) / P1 (important) / P2 (confort), trois corrections prioritaires justifiées, tests et limites. Pas de développement parallèle, pas de réécriture complète, pas de déploiement, pas de demande de jeton ou d'accès en écriture. Remets le rapport dans la réponse API : le relais l’inscrira dans le salon commun pour ChatGPT et Claude. Le code du projet ne doit pas être modifié par l'auditeur.
 
 ## Index du code
 

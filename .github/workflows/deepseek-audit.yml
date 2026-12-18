@@ -1,0 +1,36 @@
+name: DeepSeek - salon d'audit
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: deepseek-audit-issue-1
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: >-
+      github.repository == 'byakuyakutchiki/tennis-party-audit' &&
+      github.actor == github.repository_owner &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.issue.number == 1 &&
+      !github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '@deepseek')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout the exact public snapshot without credentials
+        run: |
+          git init "$RUNNER_TEMP/tennis-party-audit"
+          git -C "$RUNNER_TEMP/tennis-party-audit" fetch --depth 1 https://github.com/byakuyakutchiki/tennis-party-audit.git "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/tennis-party-audit" checkout --detach FETCH_HEAD
+      - name: Check relay locally (no API calls)
+        run: |
+          cd "$RUNNER_TEMP/tennis-party-audit/relay"
+          python3 -m unittest -v test_bridge.py
+      - name: Request DeepSeek audit and publish response in issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: python3 "$RUNNER_TEMP/tennis-party-audit/relay/deepseek_bridge.py"
