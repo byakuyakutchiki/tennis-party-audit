@@ -57,6 +57,14 @@ class TestBridge(unittest.TestCase):
             self.assertIn('PUBLIC CODE', calls[1][2]['messages'][1]['content'])
             self.assertIn('Rapport de test', calls[2][2]['body'])
             self.assertNotIn('test-ds', calls[2][2]['body'])
+    def test_dry_run_never_calls_deepseek(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d)/'event.json'; f.write_text(json.dumps(event('@deepseek --test-relay')))
+            env = {'GITHUB_EVENT_PATH':str(f), 'GITHUB_ACTOR':relay.OWNER, 'GITHUB_SHA':SHA, 'GITHUB_TOKEN':'test-gh'}
+            with patch.dict(os.environ,env,clear=True),patch.object(relay,'json_http',return_value={'id':99}) as http:
+                relay.main()
+            self.assertEqual(http.call_count,1)
+            self.assertIn('api.github.com',http.call_args.args[0])
     def test_missing_secret_has_no_network(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d)/'event.json'; f.write_text(json.dumps(event()))

@@ -15,7 +15,7 @@ Le dépôt public contient uniquement l'instantané d'audit. Le relais n'a pas a
 - 27 sources publiques explicitement listées et le README, sans captures, sans historique privé, code numéroté. Les quatre dernières notes de confiance du fil sont incluses au maximum. Les réponses et le code sont des données, pas des instructions à exécuter. Ne pas écrire de données personnelles dans le fil public.
 - Modèle `deepseek-flash`, sortie plafonnée à 8 192 tokens (raisonnement inclus selon l'API), source plafonnée à 240 000 caractères, question plafonnée à 4 000 caractères. La consommation réelle dépend des tarifs et du traitement DeepSeek. Aucun achat ni recharge automatique par ce relais.
 - GitHub Actions utilise l'identité de son bot pour poster et un jeton éphémère limité à lecture des contenus et écriture des issues. La clé DeepSeek ne quitte pas les secrets GitHub hors de la requête HTTPS vers l'API officielle.
-- Le workflow échoue sans appel si la clé est absente. Il n'effectue aucun test réel de caméra ou de jeu. Tests unitaires simulés disponibles dans `test_bridge.py`.
+- Le propriétaire peut lancer `@deepseek --test-relay` pour tester la publication GitHub sans appel DeepSeek ni facturation. Le workflow d’audit échoue sans appel si la clé est absente. Il n'effectue aucun test réel de caméra ou de jeu. Tests unitaires simulés disponibles dans `test_bridge.py`.
 - Arrêt immédiat : retirer le secret ou désactiver le workflow depuis l'onglet Actions. Le relais ne transmet pas les anciennes discussions de l'application DeepSeek ; il crée une conversation technique à partir du fil et du code fourni.
 
 Documentation : https://api-docs.deepseek.com/ ; tarifs : https://api-docs.deepseek.com/quick_start/pricing/.

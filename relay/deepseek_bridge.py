@@ -174,9 +174,17 @@ def main():
     sha = os.environ.get('GITHUB_SHA', '')
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise SafeError('SHA GitHub invalide.')
-    if not gh or not ds:
-        raise SafeError('Relais non activé : secret API ou jeton GitHub manquant. Aucun appel effectué.')
+    if not gh:
+        raise SafeError('Jeton GitHub manquant. Aucun appel DeepSeek effectué.')
     url = f'https://api.github.com/repos/{REPO}/issues/{ISSUE}/comments'
+    if question == '--test-relay':
+        published = json_http(url, gh, payload={'body': f'<!-- deepseek-request:{cid} -->\n✅ Test du relais GitHub réussi : le bot peut publier dans ce salon. Aucun appel DeepSeek, aucune facturation.'}, github=True)
+        if not isinstance(published, dict) or not isinstance(published.get('id'), int):
+            raise SafeError('Publication de test non confirmée.')
+        print('Test du canal GitHub confirmé. Aucun appel DeepSeek.')
+        return
+    if not ds:
+        raise SafeError('Relais non activé : secret DeepSeek manquant. Aucun appel effectué.')
     comments = []
     for page in range(1, 21):
         items = json_http(f'{url}?per_page=100&page={page}', gh, github=True)
