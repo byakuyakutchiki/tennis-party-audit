@@ -16,6 +16,21 @@ export function projectRelative(neutral,q){
  // A 2D racket cannot represent all 3D orientations; both channels intentionally fold at ±90°.
  return {angle:Math.atan2(x,Math.hypot(y,z))/DEG,tilt:Math.atan2(-y,Math.hypot(x,z))/DEG};
 }
+export const rotateVector=(q,v)=>mul(mul(q,[0,...v]),conjugate(q)).slice(1);
+// P1.4a racket frame N: x = player's right, y = forward (toward the TV at centring), z = up.
+export function headingInverse(neutral){
+ const f=rotateVector(neutral,[0,1,0]);if(Math.hypot(f[0],f[1])<.2)return null;
+ const psi=Math.atan2(-f[0],f[1]);return [Math.cos(-psi/2),0,0,Math.sin(-psi/2)];
+}
+// Grip calibration: whatever the hold at centring, that pose IS the neutral racket
+// (shaft toward the TV, face vertical). Afterwards every phone rotation, expressed in N,
+// turns the racket: yaw, raised head and face opening (roll) are all kept, signed.
+export const racketDelta=(inverse,neutral,q)=>inverse&&neutral&&q?unit(mul(mul(inverse,q),conjugate(mul(inverse,neutral)))):null;
+export function racketAxes(q,side=1){
+ if(!Array.isArray(q)||q.length!==4||!q.every(Number.isFinite)||Math.hypot(...q)<.5)return null;
+ const n=unit(q),court=v=>[side*v[0],v[2],-side*v[1]];
+ return {shaft:court(rotateVector(n,[0,1,0])),normal:court(rotateVector(n,[1,0,0]))};
+}
 const alpha=(hz,dt)=>1/(1+1/(2*Math.PI*hz*dt));
 function filter(minCutoff,beta,dCutoff){
  let raw=null,value=0,deriv=0;

@@ -5,13 +5,24 @@ import {alignedPose} from './rig-alignment.js';
 import {createDisplayPose} from './display-motion.js';
 import {floorPoint,stableFloor,calibrateFloor,createRoomTracker,compactPoint,compactNeutral,calibrateCompact,createCompactTracker,compactPose} from './room-tracking.js';
 import {createPosePipeline} from './pose-pipeline.js';
-import {createCourtRenderer} from './court3d.js';
+import {createCourtRenderer,courtPoint} from './court3d.js';
 import {strikeWindow} from './strike-window.js';
-import {placeRoom} from './room-rules.js';
+import {placeRoom,roomLine} from './room-rules.js';
+import {compactAthleteWorld,athleteWorld,racketGeometry} from './athlete3d.js';
+import {racketAxes} from './pose.js';
+import {createHistory,toServer,contactEstimate,contactText} from './sync-diag.js';
+import {classifyStroke,STROKE_NAMES} from './stroke-classifier.js';
+import {PILOT,DRILL_CUES,FED,drillWindow,drillPhase,feedAt,trialOutcome,summarizeDrill} from './drill.js';
 import {createBodyRecorder} from './body-rec.js';
 import {createClockSync,fetchServerTime} from './clock.js';
 const $=id=>document.getElementById(id),video=$('video'),ctx=$('preview').getContext('2d'),overlay=$('joints'),overlayCtx=overlay.getContext('2d'),captureCanvas=document.createElement('canvas'),tracker=createRoomTracker(),compactTracker=createCompactTracker(),display=createDisplayPose({hold:150}),clock=createClockSync({fetchTime:fetchServerTime});
 let host=null,state=null,connected=false,gen=0,stream=null,pipeline=null,active=false,starting=false,cal=null,rigCal=null,neutral=null,calibration=null,points=null,rawWorld=null,tracked=null,pose=null,lastSeen=-Infinity,lastSent=-Infinity,sending=false,serverLost=true,recording=false,recordBusy=false,beat=0,renderer=null,previousInference=0,fps=0,lastSync=0,compactObserved=null;
+// P1.4: bounded histories on the SERVER clock. Diagnostic and display only: never an engine input.
+const hands=createHistory({span:4000}),anatomy=createHistory({span:4000}),balls=createHistory({span:4000}),rackets=createHistory({span:4000}),phases=createHistory({span:8000});
+const seenSwings=new Set(),seenGestures=new Set(),pendingGestures=[],latency={camera:[],swing:[],gesture:[]};
+let classRef=null,frameMeta=null,strokeShown=-Infinity,primed=false,gripSeen=null,drill=null,lastCut=0,drillFlash=null;
+const keep=(a,v)=>{a.push(v);if(a.length>300)a.shift();},quant=(a,p)=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return Math.round(s[Math.floor((s.length-1)*p)]);};
+const serverNow=()=>toServer(performance.now(),clock.get())?.t??null,side=()=>human()===0?1:-1;
 captureCanvas.width=320;captureCanvas.height=180;const captureCtx=captureCanvas.getContext('2d');
 const text=(id,t)=>{if($(id).textContent!==t)$(id).textContent=t;},notice=t=>text('notice',t),camera=t=>text('cameraStatus',t);
 const post=async(path,data={})=>{if(!host)throw Error('Serveur hôte indisponible');const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({admin:host.admin,...data})});const d=await r.json();if(!r.ok)throw Error(d.error??'Erreur HTTP '+r.status);return d;};
@@ -19,20 +30,118 @@ try{renderer=createCourtRenderer($('court'));}catch(e){notice(e.message+' — ut
 $('court').addEventListener('webglcontextlost',e=>{e.preventDefault();notice('Rendu 3D interrompu. Recharge la page.');stop();renderer=null;});
 const compact=()=>$('trackingMode').value==='compact';
 const human=()=>state?.aiSlot===0?1:0,room=()=>state?.placement==='room'&&state.aiSlot!==null,localLive=t=>active&&!!cal&&!!tracked&&!!pose&&t-lastSeen<250,live=t=>connected&&room()&&state.bodyTracking&&localLive(t);
-function controls(){const ready=!!host&&connected&&!!renderer;$('solo').disabled=!ready||recording||!!calibration;$('start').disabled=!ready||active||starting;$('stop').disabled=!active&&!starting;$('calibrate').disabled=!active||!!calibration||recording;$('cancel').hidden=!calibration;$('feed').disabled=!live(performance.now())||state?.phase!=='ready'||!!calibration;$('record').disabled=recordBusy||(!recording&&(!active||!room()||!cal||!connected));$('hand').disabled=!!calibration||recording;$('trackingMode').disabled=!!calibration||recording;$('poseMode').disabled=compact();}
+function controls(){const ready=!!host&&connected&&!!renderer;$('solo').disabled=!ready||recording||!!calibration||!!(drill&&!drill.finished);$('start').disabled=!ready||active||starting;$('stop').disabled=!active&&!starting;$('calibrate').disabled=!active||!!calibration||recording;$('cancel').hidden=!calibration;$('feed').disabled=!live(performance.now())||state?.phase!=='ready'||!!calibration||!!(drill&&!drill.finished);$('drill').disabled=!!(drill&&!drill.finished)||!recording||!live(performance.now())||!state?.players?.[human()];$('drillStop').disabled=!drill||drill.finished;$('drillCancel').disabled=!drill?.current;$('record').disabled=recordBusy||(!recording&&(!active||!room()||!cal||!connected));$('hand').disabled=!!calibration||recording;$('trackingMode').disabled=!!calibration||recording;$('poseMode').disabled=compact();}
 fetch('/api/host').then(r=>{if(!r.ok)throw Error('Ouvre la page sur le PC hôte');return r.json();}).then(h=>{host=h;text('join','Code : '+h.pin);if(h.addresses[0]){drawQr(joinLink(h.addresses[0],h.pin));$('qr').title=h.addresses[0];}else text('join','Code : '+h.pin+' · aucune adresse Wi-Fi trouvée');controls();}).catch(e=>notice(e.message));
-const events=new EventSource('/api/events');events.onmessage=e=>{state=JSON.parse(e.data);connected=true;text('status','Serveur connecté');text('p0',state.players[0]??'Joueur 1');text('p1',state.players[1]??'Joueur 2');text('score',state.score.join(' : '));const name=room()?state.players[human()]:state.players.find((p,i)=>p&&i!==state.aiSlot);text('phone',name?'Connecté : '+name:'En attente du téléphone');$('qr').hidden=!!name;controls();};events.onerror=()=>{connected=false;text('status','Serveur déconnecté');controls();};
+const events=new EventSource('/api/events');events.onmessage=e=>{state=JSON.parse(e.data);connected=true;onState(state);text('status','Serveur connecté');text('p0',state.players[0]??'Joueur 1');text('p1',state.players[1]??'Joueur 2');text('score',state.score.join(' : '));const name=room()?state.players[human()]:state.players.find((p,i)=>p&&i!==state.aiSlot);text('phone',name?'Connecté : '+name:'En attente du téléphone');$('qr').hidden=!!name;controls();};events.onerror=()=>{connected=false;text('status','Serveur déconnecté');controls();};
 function drawQr(value){if(typeof qrcode!=='function')return;const q=qrcode(0,'M');q.addData(value);q.make();const n=q.getModuleCount(),k=$('qr'),cell=5,c=k.getContext('2d');k.width=k.height=(n+8)*cell;c.fillStyle='#fff';c.fillRect(0,0,k.width,k.height);c.fillStyle='#000';for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(q.isDark(i,j))c.fillRect((j+4)*cell,(i+4)*cell,cell,cell);}
 $('solo').onclick=async()=>{try{await post('/api/reset',{mode:'solo',immersive:true});serverLost=true;notice('Solo 3D sélectionné. Connecte le téléphone, active la caméra et calibre ta zone de jeu.');}catch(e){notice(e.message);}};
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(e=>notice(e.message));
 $('feed').onclick=()=>post('/api/room-feed').catch(e=>notice(e.message));
+// P1.4: server-clock samples of ball, racket frame and game context; new timed swings and gestures.
+function onState(s){
+ if(!Number.isFinite(s.t))return;const h=s.aiSlot===0?1:0;
+ phases.push(s.t,[s.phase==='ready'&&s.serve===h?1:0]);
+ if(s.placement==='room'&&s.phase==='playing'&&Number.isFinite(s.ballAt))balls.push(s.ballAt,courtPoint(s.ball.x,s.ball.y,Math.max(4,s.ball.z??8)));
+ // A new centring (grip epoch) invalidates every older racket orientation.
+ const rk=s.diag?.racket?.[h];if(rk){if(rk.grip!==gripSeen){gripSeen=rk.grip;rackets.clear();}rackets.push(rk.sensed??rk.at,rk.q);}
+ for(const w of s.diag?.swings??[]){const k=w.requestId??'a'+w.arrival;if(seenSwings.has(k))continue;seenSwings.add(k);if(primed&&w.slot===h)onSwing(w);}
+ for(const g of s.diag?.gestures??[]){const k='g'+g.arrival;if(seenGestures.has(k))continue;seenGestures.add(k);if(primed&&g.slot===h)pendingGestures.push(g);}
+ primed=true;
+}
+const reasonText={serve:'service',return:'frappe acceptée',too_far:'hors zone',out_of_reach:'trop loin',height:'hauteur',tracking_lost:'suivi absent',cooldown:'trop rapprochée',other_turn:'pas ton tour',other_serve:'service adverse'};
+function onSwing(w){
+ if(Number.isFinite(w.detect)){const l=w.arrival-w.detect;keep(latency.swing,l);text('timing','Frappe ('+(reasonText[w.reason]??w.reason)+') : détection téléphone → serveur '+Math.round(l)+' ms ±'+Math.round(w.uncertainty)+' · médiane '+quant(latency.swing,.5)+' ms');}
+ else text('timing','Frappe ('+(reasonText[w.reason]??w.reason)+') : heure de détection non transmise (horloge du téléphone absente)');
+ drillAttach('swings',{t:w.detect??w.arrival,reason:w.reason,requestId:w.requestId});
+}
+// Racket head on the court at server time t, from the camera wrist/elbow and the phone frame at that time.
+const heads={at(t,o){const w=hands.at(t,o);if(!w)return null;const q=rackets.at(t,{maxGap:150,interpolate:false}),axes=q?racketAxes(q.value,side()):null;return {value:racketGeometry(w.value.slice(0,3),w.value.slice(3,6),side(),state?.poses?.[human()]?.angle??0,axes).head,gap:w.gap};}};
+function processGestures(){
+ const now=serverNow();
+ while(pendingGestures.length){const e=pendingGestures[0];if(e.peak!==null&&now!==null&&now<e.peak+300)return;pendingGestures.shift();showStroke(e);}
+}
+const SOURCES={fusion:'téléphone + caméra',phone:'téléphone seul',camera:'caméra seule','camera+context':'bras levé + contexte de jeu',context:'contexte de jeu seul',none:'aucune mesure'};
+function showStroke(e){
+ // Camera evidence is used only when both clocks are known and precise enough to align it.
+ const features={...e.features,start:e.start,peak:e.peak,end:e.end},timed=e.peak!==null,pc=clock.get(),unc=Math.max(e.uncertainty??0,pc?pc.rtt/2:Infinity),aligned=timed&&unc<=40;
+ // The requested label of a drill trial is NEVER given to the classifier.
+ const c=classifyStroke({features,samples:aligned?anatomy.window(e.start-400,e.end+300).map(s=>({t:s.t,pose:s.value})):[],context:{serve:timed&&phases.window(e.start-600,e.start-1).at(-1)?.value[0]===1,hand:$('hand').value}});
+ if(!timed)c.reasons.push('horloge du téléphone absente : caméra non alignée');else if(!aligned)c.reasons.push('horloges imprécises (±'+Math.round(unc)+' ms) : caméra non utilisée');
+ const contact=aligned&&balls.at(e.peak,{maxGap:120})?contactEstimate({t:e.peak,uncertainty:unc,hand:heads,ball:balls,compact:compact()}):null;
+ const shownAt=serverNow();if(timed&&shownAt!==null)keep(latency.gesture,shownAt-e.peak);
+ strokeShown=performance.now();$('stroke').hidden=false;$('stroke').className='stroke '+c.label;
+ text('stroke',c.label==='unknown'||c.label==='no_stroke'?STROKE_NAMES[c.label]+'\n'+(c.label==='unknown'?c.reasons.at(-1):'rotation faible'):STROKE_NAMES[c.label]+' détecté\n'+SOURCES[c.sources]+' · indice '+c.confidence.toFixed(2));
+ $('contact').hidden=!contact;if(contact)text('contact',contactText(contact,side(),compact()));
+ text('strokeWhy','Geste candidat (expérimental, sans effet sur le jeu) : '+STROKE_NAMES[c.label]+(c.candidate?' (candidat '+STROKE_NAMES[c.candidate]+')':'')+' · '+SOURCES[c.sources]+' · indice heuristique '+c.confidence.toFixed(2)+' (pas une probabilité validée) · '+c.reasons.join(' · '));
+ if(timed)drillAttach('gestures',{peak:e.peak,predicted:c.label,confidence:c.confidence,sources:c.sources,rotation:features.peakRotation,requestId:e.requestId,shadow:e.shadow});else drillUnattributed(e.arrival);
+ const ev=c.evidence,ph=ev?.phone,cam=ev?.camera;
+ if(host&&recording)post('/api/diag-label',{series:'0000000000000000',index:0,requested:'none',predicted:c.label,confidence:c.confidence,sources:c.sources,...(timed?{gestureAt:e.peak}:{}),...(e.requestId?{requestId:e.requestId}:{}),...(contact?.status==='estimated'?{contact:{lateral:contact.lateral,height:contact.height}}:{}),
+  evidence:{upRate:ph?.side===null?null:features.upRate,verticality:ph?.verticality??null,maxY:cam?.observed?cam.maxY:null,cameraSide:cam?.observed?cam.side:null,uncertainty:Number.isFinite(unc)?unc:null}}).catch(()=>{});
+}
+// P1.4.1 guided drill. Ids, windows and the requested label come from the SERVER trial (M1 protocol);
+// detections only fill a trial; a trial without any event is still counted. Nothing starts without
+// the PC recording that the player switched on themselves (consent), and the phone REC is checked by the preflight.
+function drillAttach(kind,item){
+ if(!drill)return;const t=kind==='swings'?item.t:item.peak;
+ const target=[drill.current,...drill.results].find(r=>r?.window&&Number.isFinite(t)&&t>=r.window.gesture[0]&&t<=r.window.gesture[1]);
+ if(!target){drill.outside++;return;}
+ if(target.done){target.late++;return;} // arrived after its trial was closed: kept apart, never rewrites the outcome
+ target[kind].push(item);drillView();
+}
+function drillUnattributed(arrival){const c=drill?.current;if(c?.window&&arrival>=c.window.gesture[0]&&arrival<=c.window.end+1500)c.unattributed++;else if(drill)drill.outside++;}
+function closeTrial(c,status,reason){
+ c.status=status;c.reason=reason??null;c.done=true;c.outcome=trialOutcome(c);drill.results.push(c);drill.current=null;drill.index++;rec.cut();
+ drillFlash={at:performance.now(),ok:c.outcome.correct,text:status!=='complete'?'ESSAI '+(status==='cancelled'?'ANNULÉ':'INCOMPLET'):c.outcome.correct?'✓ '+(c.label==='noise'?'AUCUNE FRAPPE':DRILL_CUES[c.label]):'✗ '+(c.label==='noise'?(c.outcome.falseTriggers?'FRAPPE DÉCLENCHÉE':'GESTE LU : '+STROKE_NAMES[c.outcome.predicted]?.toUpperCase()):c.outcome.predicted==='none'?'AUCUN GESTE MESURÉ':'LU : '+(STROKE_NAMES[c.outcome.predicted]??c.outcome.predicted).toUpperCase())};
+ if(reason==='Pré-vol expiré'){drill.stop=true;drill.status='Pré-vol expiré : vérifie que l’enregistrement du téléphone est actif.';}
+ else if(status!=='complete'&&drill.retries<10&&!drill.stop){drill.program.push(c.label);drill.retries++;}
+}
+async function drillStep(){
+ if(!drill||drill.busy||drill.finished)return;drill.busy=true;
+ try{
+  if(!drill.current){
+   if(drill.stop||drill.index>=drill.program.length){drill.finished=true;drill.status=drill.status??'Séance terminée.';return;}
+   if(!recording){drill.status='Enregistrement du PC arrêté : séance suspendue.';return;}
+   const label=drill.program[drill.index];
+   await post('/api/reset',{mode:'solo',immersive:true});
+   const v=(await post('/api/trial',{action:'prepare',label,hand:$('hand').value,mode:'play',profile:'drill',bust:compact()})).trial;
+   drill.current={id:v.id,label,status:'preflight',window:null,gestures:[],swings:[],unattributed:0,late:0,fed:false,feedError:null};drill.status=null;rec.cut();lastCut=performance.now();return;
+  }
+  const c=drill.current,v=(await post('/api/trial',{action:'status'})).trial;drill.view=v;
+  if(!v||v.id!==c.id){closeTrial(c,'error','Essai introuvable sur le serveur');return;}
+  if(v.result){closeTrial(c,v.result.status,v.result.reason);return;}
+  if(v.phase==='preflight'){if(performance.now()-lastCut>=2000){rec.cut();lastCut=performance.now();}if(v.ready&&!drill.stop){const s=(await post('/api/trial',{action:'start',trialId:c.id})).trial;c.window=drillWindow(s.started);}return;}
+  if(!c.window&&Number.isFinite(v.started))c.window=drillWindow(v.started);
+  // One cut when the trial ends so its frames reach the server before it closes (see controller.js).
+  if(v.phase==='settling'&&!c.settledCut){c.settledCut=true;rec.cut();lastCut=performance.now();}
+  const now=serverNow();
+  if(FED.includes(c.label)&&!c.fed&&now!==null&&c.window&&now>=feedAt(c.window)){
+   // The coach feeds the ball to the requested side of the player (right-handed forehand = player's right).
+   c.fed=true;const h=human(),dom=$('hand').value==='left'?-1:1,off=c.label==='forehand'?45:c.label==='backhand'?-45:0,y=(state?.paddles?.[h]??270)+off*dom*(h===0?1:-1);
+   post('/api/room-feed',{trialId:c.id,aim:Math.max(-1,Math.min(1,(y-270)/172))}).catch(e=>{c.feedError=e.message;});
+  }
+ }catch(e){drill.status='⚠ '+e.message;}finally{drill.busy=false;drillView();}
+}
+const pct=r=>r===null?'—':Math.round(r*100)+' %';
+function drillView(){
+ if(!drill){text('drillStatus','Séance guidée : 40 essais sur le court (coups droits, revers, services, smashs, déplacements sans frappe). Démarre l’enregistrement du PC et celui du téléphone d’abord.');text('drillSummary','');return;}
+ const c=drill.current,v=drill.view,s=summarizeDrill(drill.results.map(r=>r.outcome));
+ text('drillStatus',(drill.finished?'Séance terminée':'Essai '+Math.min(drill.index+1,drill.program.length)+'/'+drill.program.length+(c?' · '+DRILL_CUES[c.label]+' · '+(c.window?drillPhase(c.window,serverNow())??'départ':'vérification des 3 sources')+(c.status==='preflight'&&v?.counts?' (téléphone '+v.counts.motion+'/'+v.counts.orientation+' · corps '+v.counts.body+' · jeu '+v.counts.game+')':''):''))+(c?.feedError?' · balle non présentée : '+c.feedError:'')+(drill.status?' · '+drill.status:''));
+ text('drillSummary',Object.entries(s.per).map(([l,p])=>DRILL_CUES[l].toLowerCase()+' '+p.correct+'/'+p.n+(p.notComplete?' (+'+p.notComplete+' non complets)':'')).join(' · ')+(s.complete?' · inversions CD↔RV '+s.swaps+' · frappes fantômes '+s.falseTriggers+' · services manqués '+s.missedServes+' · doublons '+s.duplicates:'')+(drill.outside?' · hors essai '+drill.outside:'')+(drill.results.some(r=>r.late)?' · tardifs '+drill.results.reduce((a,r)=>a+r.late,0):''));
+ $('drill').textContent=drill.finished?'Nouvelle séance guidée':'Séance en cours…';
+}
+$('drill').onclick=()=>{if(drill&&!drill.finished)return;drill={program:[...PILOT],index:0,results:[],current:null,outside:0,retries:0,stop:false,finished:false,busy:false,status:null,view:null};drillView();};
+$('drillStop').onclick=()=>{if(drill&&!drill.finished){drill.stop=true;drill.status='Arrêt après cet essai.';drillView();}};
+$('drillCancel').onclick=()=>{const c=drill?.current;if(c)post('/api/trial',{action:'cancel',trialId:c.id}).catch(e=>{drill.status='⚠ '+e.message;});};
 function lose(){if(!serverLost&&host){serverLost=true;post('/api/body',{lost:true}).catch(()=>{});}}
-function clearTrack(){cal=null;rigCal=null;neutral=null;tracked=null;pose=null;tracker.clear();compactTracker.clear();compactObserved=null;display.reset();lastSeen=-Infinity;lose();}
+function clearTrack(){classRef=null;hands.clear();anatomy.clear();cal=null;rigCal=null;neutral=null;tracked=null;pose=null;tracker.clear();compactTracker.clear();compactObserved=null;display.reset();lastSeen=-Infinity;lose();}
 async function stop(){gen++;active=false;starting=false;calibration=null;clearTrack();stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;pipeline?.stop();pipeline=null;points=null;rawWorld=null;ctx.clearRect(0,0,320,180);text('inferenceStatus','Suivi arrêté');camera('Caméra arrêtée.');if(recording)await stopRecording();controls();}
 $('stop').onclick=stop;
 $('start').onclick=async()=>{if(active||starting)return;starting=true;controls();const id=++gen;camera('Chargement du suivi local…');try{
  const s=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:30}},audio:false});
  if(id!==gen){s.getTracks().forEach(t=>t.stop());return;}stream=s;video.srcObject=s;await video.play();if(id!==gen)return;
+ // P1.4: capture time of each webcam frame when the browser exposes it (else analysis time only).
+ if(video.requestVideoFrameCallback){const meta=(now,m)=>{if(id!==gen)return;frameMeta=m;video.requestVideoFrameCallback(meta);};video.requestVideoFrameCallback(meta);}
+ clock.sync();
  const p=createPosePipeline({onFrame:frame=>{captureCtx.save();captureCtx.translate(320,0);captureCtx.scale(-1,1);captureCtx.drawImage(frame,0,0,320,180);captureCtx.restore();},onResult:r=>{if(id===gen&&active){try{acceptPose(r);}catch(e){notice('Suivi interrompu : '+e.message);stop();}}},onStatus:message=>{if(id===gen)text('inferenceStatus',message);},fallbackFactory:async()=>{
   const vision=await import('/vision/vision_bundle.mjs'),wasm=await vision.FilesetResolver.forVisionTasks('/vision/wasm');
   return vision.PoseLandmarker.createFromOptions(wasm,{baseOptions:{modelAssetPath:'/vision/pose_landmarker_lite.task',delegate:'CPU'},runningMode:'VIDEO',numPoses:1});
@@ -63,7 +172,7 @@ function updateCalibration(t,image,world){
    const refs=c.neutral.map(p=>p.ref),n={...refs.at(-1)},median=a=>[...a].sort((a,b)=>a-b)[Math.floor(a.length/2)];
    if(refs.some(r=>r.sign!==n.sign))throw Error('Reste face à la caméra');
    n.scale=median(refs.map(r=>r.scale));const z=refs.map(r=>r.worldScale).filter(Number.isFinite);n.worldScale=z.length>=10?median(z):null;
-   const next=calibrateCompact(c.corners[0],c.corners[1],stable,n);cal=next;neutral=n;compactTracker.set(cal);
+   const next=calibrateCompact(c.corners[0],c.corners[1],stable,n);cal=next;neutral=n;classRef=n;compactTracker.set(cal);
    camera('Zone compacte calibrée. Déplacements latéraux réels, profondeur fixe.');notice('Squelette réel et raquette sur le court. Les pieds hors cadre ne bloquent pas le jeu.');
   }catch(e){camera('Calibration refusée : '+e.message);}
   calibration=null;controls();return;
@@ -73,7 +182,7 @@ function updateCalibration(t,image,world){
   if(c.step===4){const a=calibrate(image,video.videoWidth/video.videoHeight);if(a&&world){c.rig.push(world);c.neutral.push(a);if(c.rig.length>30){c.rig.shift();c.neutral.shift();}}}
   const stable=stableFloor(c.samples,t);c.reason=f?'IMMOBILE':'PIEDS NON VISIBLES';if(stable&&(c.step<4||c.rig.length>=10)){
    if(c.step<4){c.corners.push(stable);c.step++;c.start=t;c.samples=[];}
-   else{try{const next=calibrateFloor(c.corners,stable),r=rigCalibration(c.rig),n=c.neutral.at(-1);if(!r||!n)throw Error('Posture neutre instable, recommence de face');cal=next;rigCal=r;neutral=n;tracker.set(cal);display.reset();camera('Zone calibrée. Déplace-toi librement dans ce rectangle.');notice('Le joueur suit le corps et la position. La balle et la zone de frappe suivent le terrain.');}catch(e){camera('Calibration refusée : '+e.message);}calibration=null;controls();}
+   else{try{const next=calibrateFloor(c.corners,stable),r=rigCalibration(c.rig),n=c.neutral.at(-1);if(!r||!n)throw Error('Posture neutre instable, recommence de face');cal=next;rigCal=r;neutral=n;classRef=compactNeutral(image,rawWorld,video.videoWidth/video.videoHeight);tracker.set(cal);display.reset();camera('Zone calibrée. Déplace-toi librement dans ce rectangle.');notice('Le joueur suit le corps et la position. La balle et la zone de frappe suivent le terrain.');}catch(e){camera('Calibration refusée : '+e.message);}calibration=null;controls();}
   }
  }
 }
@@ -83,15 +192,26 @@ function acceptPose(r){
  points=r.landmarks?.[0]??null;rawWorld=r.worldLandmarks?.[0]??null;const world=observedWorld(points,rawWorld);if(calibration)updateCalibration(t,points,world);
  if(previousInference)fps=fps*.85+.15*1000/Math.max(1,t-previousInference);else fps=30;previousInference=t;
  if(recording)rec.add(t,points,rawWorld);
+ const capture=r.extra?.capture,frameT=Number.isFinite(capture)&&t-capture>=0&&t-capture<500?capture:t;
+ if(frameT!==t)keep(latency.camera,performance.now()-capture);
+ let measured=null;
  if(cal&&compact()){
   const observed=compactPose(points,rawWorld,neutral),position=compactTracker.update(points,t);
-  if(observed&&position){compactObserved=observed;tracked=position;lastSeen=t;}
+  if(observed&&position){compactObserved=observed;tracked=position;lastSeen=t;measured=observed;}
   else if(t-lastSeen>=200){tracked=null;compactObserved=null;}
  }else if(cal){const rig=rigPose(world,rigCal),ref=normalize(points,imageCalibration(points)),aligned=alignedPose(ref,rig),feet=tracker.update(points,t);
-  if(feet&&aligned){tracked=feet;lastSeen=t;display.update(aligned,t,{smooth:true,lockXY:true});}
+  if(feet&&aligned){tracked=feet;lastSeen=t;display.update(aligned,t,{smooth:true,lockXY:true});measured=aligned;}
   else if(t-lastSeen>=200){tracked=null;display.update(null,t);}
  }
+ record(frameT,measured);
  preview();
+}
+// P1.4: same world as the court display (anchor = served position), stamped with the frame time.
+function record(frameT,measured){
+ const srv=toServer(frameT,clock.get());if(!srv||!cal||!measured)return;
+ const anat=classRef?compactPose(points,rawWorld,classRef):null;if(anat)anatomy.push(srv.t,anat);
+ if(!room())return;const h=human(),s=side(),anchor=courtPoint(roomLine(state,h),state.paddles[h]),w=(compact()?compactAthleteWorld:athleteWorld)(measured,anchor,s),j=$('hand').value==='left'?15:16;
+ if(w?.[j]&&w[j-2])hands.push(srv.t,[...w[j],...w[j-2]]);
 }
 function preview(){const w=320,h=180;ctx.clearRect(0,0,w,h);ctx.drawImage(captureCanvas,0,0,w,h);for(const [a,b] of BONES){const p=points?.[a],q=points?.[b];if(p?.visibility>=.65&&q?.visibility>=.65){ctx.strokeStyle='#d5f780';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo((1-p.x)*w,p.y*h);ctx.lineTo((1-q.x)*w,q.y*h);ctx.stroke();}}for(const i of [11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32]){const p=points?.[i];if(p?.visibility>=.65){ctx.beginPath();ctx.fillStyle='#fbdb7a';ctx.arc((1-p.x)*w,p.y*h,2.4,0,2*Math.PI);ctx.fill();}}}
 function drawOverlay(joints){
@@ -102,12 +222,17 @@ function drawOverlay(joints){
  overlayCtx.fillStyle='#ffcb66';for(const p of Object.values(joints)){if(!p)continue;overlayCtx.beginPath();overlayCtx.arc(p.x*w,p.y*h,Math.max(3,h/240),0,2*Math.PI);overlayCtx.fill();}
 }
 async function sendBody(t){if(!host||sending||!room()||!connected||t-lastSent<50)return;if(!localLive(t)){lose();return;}lastSent=t;sending=true;serverLost=false;try{await post('/api/body',{position:tracked.x,depth:tracked.z,hand:$('hand').value,at:t});}catch(e){serverLost=true;text('status',e.message);}finally{sending=false;if(!localLive(performance.now()))lose();}}
-const rec=createBodyRecorder({send:d=>post('/api/body-capture',d),render:s=>{text('recStatus',(s.on?'● Capture active':'Capture arrêtée')+' · '+s.sent+' segments · '+s.queue+' en attente'+(s.error?' · '+s.error:''));},timebase:()=>clock.get(),meta:()=>({hand:$('hand').value,calibration:null})});
+const rec=createBodyRecorder({send:d=>post('/api/body-capture',d),render:s=>{text('recStatus',(s.on?'● Capture active':'Capture arrêtée')+' · '+s.sent+' segments · '+s.queue+' en attente'+(s.error?' · '+s.error:''));},timebase:()=>clock.get(),meta:()=>({hand:$('hand').value,calibration:null,...(drill?.current?{trialId:drill.current.id}:{})})});
 async function stopRecording(){if(!recording)return;recording=false;rec.stop();recordBusy=true;controls();try{await post('/api/trace',{on:false});}catch(e){notice(e.message);}finally{recordBusy=false;$('record').textContent='Enregistrer articulations + jeu';controls();}}
 $('record').onclick=async()=>{if(recording){await stopRecording();return;}recordBusy=true;controls();try{const sync=await clock.sync();if(!sync||sync.rtt>150||!active||!room())throw Error('Synchronisation ou suivi indisponible');await post('/api/trace',{on:true});if(!active){await post('/api/trace',{on:false});return;}recording=true;rec.start();beat=performance.now();lastSync=beat;$('record').textContent='Arrêter l’enregistrement';notice('Articulations et jeu enregistrés sur le PC. Active aussi l’enregistrement du téléphone pour les trois sources.');}catch(e){notice(e.message);}finally{recordBusy=false;controls();}};
 let lastUi=0,lastVisual=0,visualFps=0;
+// Phone racket frame if fresh (server clock), else null: the forearm racket is then drawn and named.
+function racketNow(){const now=serverNow(),q=rackets.last();return now!==null&&q&&now-q.t<400?racketAxes(q.value,side()):null;}
 function updateUi(t){const actual=live(t),c=calibration;let cue='',hit=false;
  if(c){const n=Math.ceil(Math.max(0,(c.compact?3000:5000)-(t-c.start))/1000),list=c.compact?compactSteps:steps;cue=list[c.step]+' · '+(n||c.reason);camera('Repère '+(c.step+1)+'/'+list.length+' — '+list[c.step].toLowerCase()+' · '+(n?'attente':c.reason.toLowerCase()));}
+ else if(drill?.current){const d=drill.current,p=d.window?drillPhase(d.window,serverNow()):null,name=DRILL_CUES[d.label];
+  cue=!d.window?'VÉRIFICATION DES 3 SOURCES':p==='countdown'?'PROCHAIN : '+name+' · '+Math.max(1,Math.ceil((d.window.countdown[1]-serverNow())/1000)):p==='neutral'?'PRÊT — IMMOBILE':p==='prepare'?(FED.includes(d.label)?'BALLE ! ':'')+name:p==='hit'?(d.label==='noise'?'BOUGE SANS FRAPPER':d.label==='serve'?'SERS !':'FRAPPE ! '+name):'…';hit=p==='hit'&&d.label!=='noise';}
+ else if(drillFlash&&t-drillFlash.at<1800){cue=drillFlash.text;hit=drillFlash.ok;}
  else if(state?.placement==='room'&&state.aiSlot===null&&localLive(t))cue='APERÇU DU JOUEUR · connecte le téléphone';
  else if(state?.placement==='room'&&state.aiSlot===null)cue=!active?'Active la caméra':!cal?'Calibre la pièce':'Replace-toi dans le cadre';
  else if(!room())cue='Sélectionne Nouveau solo 3D et connecte le téléphone';
@@ -121,12 +246,16 @@ function updateUi(t){const actual=live(t),c=calibration;let cue='',hit=false;
  const i=$('hand').value==='left'?13:14,angle=jointAngle(pose?.[i-2],pose?.[i],pose?.[i+2]);
  const visible=id=>points?.[id]?.visibility>=.65&&points[id].x>=0&&points[id].x<=1&&points[id].y>=0&&points[id].y<=1;
  text('frameStatus',!active?'Caméra arrêtée':(!previousInference||t-previousInference>=250)?'En attente d’une image récente':!compactPoint(points)?'Épaules non visibles : replace ton buste dans le cadre.':!(visible(i)&&visible(i+2))?'Buste suivi · raquette non suivie':'Buste et bras suivis'+(compact()?' · pieds facultatifs':''));
- text('metrics',active?Math.round(fps)+' analyses/s · '+Math.round(visualFps)+' images/s · coude '+(angle===null?'—':Math.round(angle)+'°')+(tracked?' · X '+tracked.x.toFixed(2)+(compact()?' / profondeur fixe':' / profondeur '+tracked.z.toFixed(2)):''):'En attente du corps');controls();
+ text('metrics',active?Math.round(fps)+' analyses/s · '+Math.round(visualFps)+' images/s · coude '+(angle===null?'—':Math.round(angle)+'°')+(tracked?' · X '+tracked.x.toFixed(2)+(compact()?' / profondeur fixe':' / profondeur '+tracked.z.toFixed(2)):''):'En attente du corps');
+ const pc=clock.get(),cam=quant(latency.camera,.5);
+ text('measures','Raquette : '+(racketNow()?'orientation du téléphone':'avant-bras (orientation du téléphone absente)')+' · horloge PC '+(pc?'±'+Math.round(pc.rtt/2)+' ms':'non synchronisée')+' · image caméra → analyse '+(cam===null?'non mesurée':cam+' ms (p95 '+quant(latency.camera,.95)+')')+(latency.gesture.length?' · geste affiché '+quant(latency.gesture,.5)+' ms après le pic':''));
+ if(t-strokeShown>2500){$('stroke').hidden=true;$('contact').hidden=true;}
+ controls();
 }
-function loop(t){try{if(lastVisual)visualFps=visualFps*.92+.08*1000/Math.max(1,t-lastVisual);else visualFps=60;lastVisual=t;if(active)pipeline?.request(video,t);pose=compact()?(t-lastSeen<250?compactObserved:null):display.sample(t).pose;if(!localLive(t))lose();sendBody(t);
+function loop(t){try{if(lastVisual)visualFps=visualFps*.92+.08*1000/Math.max(1,t-lastVisual);else visualFps=60;lastVisual=t;if(active)pipeline?.request(video,t,{capture:frameMeta?.captureTime??null});processGestures();if(drill&&!drill.finished&&!drill.busy&&t-(drill.tick??0)>250){drill.tick=t;drillStep();}if(active&&!recording&&t-lastSync>10000){lastSync=t;clock.sync();}pose=compact()?(t-lastSeen<250?compactObserved:null):display.sample(t).pose;if(!localLive(t))lose();sendBody(t);
  if(recording){rec.tick();if(t-beat>5000){beat=t;post('/api/trace',{on:true,beat:true}).catch(e=>{notice('Trace interrompue : '+e.message);stopRecording();});}if(t-lastSync>10000){lastSync=t;clock.sync();}}
  let renderState=state,renderTracking=live(t);
  if(state?.placement==='room'&&state.aiSlot===null&&localLive(t)){renderState={...state,aiSlot:1,players:['Aperçu de ton corps',null],paddles:[270,270],depths:[100,860]};placeRoom(renderState,0,tracked.x,tracked.z);renderTracking=true;}
- const mode=compact()?'skeleton':$('poseMode').value,joints=renderer?.render(renderState,{pose,tracking:renderTracking,hand:$('hand').value,guide:$('guide').checked,poseMode:mode,compact:compact(),now:t});drawOverlay(mode==='athlete'?null:joints);if(t-lastUi>80){lastUi=t;updateUi(t);}
+ const mode=compact()?'skeleton':$('poseMode').value,joints=renderer?.render(renderState,{pose,tracking:renderTracking,hand:$('hand').value,guide:$('guide').checked,poseMode:mode,compact:compact(),racket:racketNow(),now:t});drawOverlay(mode==='athlete'?null:joints);if(t-lastUi>80){lastUi=t;updateUi(t);}
  }catch(e){camera('Erreur de suivi : '+e.message);stop();notice('Suivi interrompu : '+e.message);}requestAnimationFrame(loop);}
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||starting))stop();});window.addEventListener('pagehide',()=>{if(host){navigator.sendBeacon('/api/body',new Blob([JSON.stringify({admin:host.admin,lost:true})],{type:'application/json'}));if(recording)navigator.sendBeacon('/api/trace',new Blob([JSON.stringify({admin:host.admin,on:false})],{type:'application/json'}));}stop();});controls();requestAnimationFrame(loop);
