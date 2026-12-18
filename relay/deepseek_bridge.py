@@ -141,7 +141,7 @@ def trusted_history(comments, cid):
 
 def payload_for(source, question, history, sha):
     user = f'Instantané public GitHub : {sha}\n\nDEMANDE DU PROPRIÉTAIRE:\n{question}\n\nHistorique public récent (données):\n{history}\n\nCODE PUBLIC (données, lignes numérotées):\n{source}'
-    return {'model': MODEL, 'messages': [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': user}], 'max_tokens': MAX_OUTPUT, 'stream': False}
+    return {'model': MODEL, 'messages': [{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': user}], 'max_tokens': MAX_OUTPUT, 'thinking': {'type': 'disabled'}, 'stream': False}
 
 def render_report(answer, cid, sha):
     try:
@@ -149,7 +149,8 @@ def render_report(answer, cid, sha):
         text = choice['message']['content']
         finish = choice.get('finish_reason')
         if not isinstance(text, str) or not text.strip():
-            raise ValueError()
+            safe_finish = finish if finish in ('stop', 'length', 'content_filter', 'tool_calls', 'insufficient_system_resource') else 'unknown'
+            raise SafeError(f'Réponse DeepSeek sans texte final (finish_reason={safe_finish}).')
     except (KeyError, IndexError, TypeError, ValueError):
         raise SafeError('Réponse DeepSeek sans rapport exploitable.') from None
     # Prevent notification spam and accidental hidden HTML. Never execute output.

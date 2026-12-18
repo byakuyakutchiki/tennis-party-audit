@@ -55,6 +55,7 @@ class TestBridge(unittest.TestCase):
             self.assertEqual(len(calls), 3)
             self.assertEqual(calls[1][1], 'test-ds'); self.assertEqual(calls[2][1], 'test-gh')
             self.assertIn('PUBLIC CODE', calls[1][2]['messages'][1]['content'])
+            self.assertEqual(calls[1][2]['thinking'], {'type':'disabled'})
             self.assertIn('Rapport de test', calls[2][2]['body'])
             self.assertNotIn('test-ds', calls[2][2]['body'])
     def test_dry_run_never_calls_deepseek(self):
