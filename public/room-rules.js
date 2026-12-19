@@ -9,7 +9,11 @@ export const roomDepth=(i,forward)=>i===0?140+(forward>=0?180:80)*clamp(forward,
 export function initRoom(g){g.depths=[100,860];g.ball={x:480,y:270,z:0,vx:0,vy:0,vz:0,bounces:0,hitter:null};}
 export function placeRoom(g,i,position,depth){g.paddles[i]=270+(i===0?1:-1)*clamp(position,-1,1)*215;g.depths[i]=roomDepth(i,depth);}
 export function heldBall(g,i){return {x:roomLine(g,i)+(i===0?1:-1)*12,y:g.paddles[i],z:64,vx:0,vy:0,vz:0,bounces:0,hitter:null};}
+// P1.5 smash drill: a high ball that reaches the receiver's line descending at LOB_Z, without bouncing.
+export const LOB_Z=105,LOB_SPEED=330;
 export function launchRoom(g,i,aim,power,kind){
+ if(kind==='lob'){const b=heldBall(g,i),dir=i===0?1:-1,vx=dir*LOB_SPEED,t=Math.max(.8,(roomLine(g,1-i)-b.x)/vx),targetY=270+clamp(aim,-1,1)*172;
+  g.ball={x:b.x,y:b.y,z:b.z,vx,vy:(targetY-b.y)/t,vz:(LOB_Z-b.z+GRAVITY*t*t/2)/t,bounces:0,hitter:i};g.phase='playing';return;}
  const b=kind==='serve'?heldBall(g,i):{...g.ball},dir=i===0?1:-1;
  const targetX=i===0?755:205,targetY=270+clamp(aim,-1,1)*172;
  const vx=dir*(425+clamp(power,0,1)*145),flight=Math.max(.65,(targetX-b.x)/vx);
@@ -21,15 +25,18 @@ export function launchRoom(g,i,aim,power,kind){
  g.ball={x:b.x,y:b.y,z:b.z,vx,vy,vz,bounces:0,hitter:i};g.phase='playing';
 }
 function point(g,winner){
+ // Training (P1.5): the rally ends without touching the score or the serve; the coach waits for the next ball.
+ if(g.training){g.training.last=winner;g.ball={x:480,y:270,z:0,vx:0,vy:0,vz:0,bounces:0,hitter:null};g.phase='ready';return;}
  g.score[winner]++;g.serve=1-g.serve;g.ball={x:480,y:270,z:0,vx:0,vy:0,vz:0,bounces:0,hitter:null};
  if(g.score[winner]>=7&&g.score[winner]-g.score[1-winner]>=2){g.phase='finished';g.winner=winner;}else g.phase='ready';
 }
 export function tickRoom(g,dt,now,swing){
  if(!roomFresh(g,now)){g.body=null;return;}
  const ai=g.aiSlot,b=g.ball;
- if(ai!==null&&g.phase==='ready'&&g.serve===ai){swing(g,ai,now,0,.4);}
+ // In training the coach neither serves on his own nor returns: the player decides when a ball comes.
+ if(ai!==null&&!g.training&&g.phase==='ready'&&g.serve===ai){swing(g,ai,now,0,.4);}
  if(g.phase!=='playing')return;
- if(ai!==null){
+ if(ai!==null&&!g.training){
   const ball=g.ball,dir=ai===0?1:-1,line=roomLine(g,ai);
   if(ball.vx*dir<0){
    const t=Math.max(0,(line-ball.x)/ball.vx),target=clamp(ball.y+ball.vy*t,55,485);
