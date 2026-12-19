@@ -19,30 +19,20 @@ MAX_OUTPUT = 8192
 MAX_SOURCE_CHARS = 240_000
 MAX_QUESTION = 4000
 PATHS = (
-    'public/drill.js',
-    'public/play.js',
+    'public/play.css',
     'public/play.html',
+    'public/play.js',
+    'public/pose.js',
     'public/controller.js',
+    'public/athlete3d.js',
+    'public/court3d.js',
     'public/stroke-features.js',
     'public/stroke-classifier.js',
     'public/sync-diag.js',
-    'trial.mjs',
-    'server.mjs',
-    'scripts/audit/pilot-report.mjs',
-    'tests/p1441-drill.test.mjs',
-    'public/clock.js',
-    'public/pose.js',
-    'public/rec.js',
-    'public/body-rec.js',
-    'public/motion.js',
-    'public/swing-gate.js',
     'public/room-tracking.js',
-    'public/athlete3d.js',
+    'public/room-rules.js',
     'public/strike-window.js',
     'engine.mjs',
-    'public/capture.js',
-    'public/court3d.js',
-    'public/room-rules.js',
 )
 SYSTEM = '''Tu es DeepSeek, troisième auditeur technique indépendant de Tennis Party.
 Le joueur veut jouer dans un petit salon, sur TV, avec le squelette réellement
