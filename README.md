@@ -18,5 +18,6 @@ Référence de code : `11c7aac14441fdc65559e3ba902fe6d15157004c`. Contre-experti
 - `public/room-rules.js`
 - `public/strike-window.js`
 - `engine.mjs`
+- `server.mjs`
 
 Les autres fichiers de ce dépôt public sont historiques et ne font pas partie du contexte de cette demande. Ne pas modifier le jeu, ses règles, la vue immersive ni le service immédiat. Tests et analyses statiques ne prouvent pas la qualité du suivi humain ou le contact réel.
