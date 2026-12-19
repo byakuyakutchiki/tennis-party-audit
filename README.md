@@ -1,32 +1,22 @@
-# Tennis Party — instantané technique public P1.4.1
+# Tennis Party — instantané technique public P1.4.3
 
-Référence de code : `625310d36873f6756f302f05070d2ccec5f1d048`. Audit indépendant 0074-D en lecture seule. Cet instantané contient uniquement les sources techniques sélectionnées ci-dessous, pas de capture, d'enregistrement réel, de rapport interne ou de données personnelles. Deux noms de joueur dans un commentaire et un test ont été anonymisés sans déplacer les lignes. Les tests sont synthétiques et ne prouvent pas la précision humaine ni le contact réel.
+Référence de code : `11c7aac14441fdc65559e3ba902fe6d15157004c`. Contre-expertise 0082-D, ciblée sur orientation téléphone/raquette, contact et affichage TV. Sources exactes sélectionnées ; un prénom dans un commentaire de play.js est anonymisé sans changer les lignes ni la logique. Aucun fichier de capture, rapport privé, donnée de joueur ou secret.
 
 ## Sources incluses dans le relais
 
-- `public/drill.js`
-- `public/play.js`
+- `public/play.css`
 - `public/play.html`
+- `public/play.js`
+- `public/pose.js`
 - `public/controller.js`
+- `public/athlete3d.js`
+- `public/court3d.js`
 - `public/stroke-features.js`
 - `public/stroke-classifier.js`
 - `public/sync-diag.js`
-- `trial.mjs`
-- `server.mjs`
-- `scripts/audit/pilot-report.mjs`
-- `tests/p1441-drill.test.mjs`
-- `public/clock.js`
-- `public/pose.js`
-- `public/rec.js`
-- `public/body-rec.js`
-- `public/motion.js`
-- `public/swing-gate.js`
 - `public/room-tracking.js`
-- `public/athlete3d.js`
+- `public/room-rules.js`
 - `public/strike-window.js`
 - `engine.mjs`
-- `public/capture.js`
-- `public/court3d.js`
-- `public/room-rules.js`
 
-Les autres fichiers historiques de ce dépôt public ne font pas partie du contexte de cette demande. Ne pas modifier le jeu, ses règles, la vue immersive ni le service immédiat. Les résultats doivent distinguer défaut confirmé, hypothèse et mesure manquante.
+Les autres fichiers de ce dépôt public sont historiques et ne font pas partie du contexte de cette demande. Ne pas modifier le jeu, ses règles, la vue immersive ni le service immédiat. Tests et analyses statiques ne prouvent pas la qualité du suivi humain ou le contact réel.
