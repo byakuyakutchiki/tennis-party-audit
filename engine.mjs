@@ -3,7 +3,7 @@ import {initRoom,placeRoom,roomFresh,launchRoom,tickRoom} from './public/room-ru
 export const W=960,H=540;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 export const newGame=()=>({placement:'tilt',body:null,strokes:[null,null],strokeSeq:0,players:[null,null],mode:'multi',aiSlot:null,score:[0,0],ball:{x:W/2,y:H/2,vx:0,vy:0},paddles:[H/2,H/2],targets:[null,null],poses:[null,null],inputs:[null,null],inputSeq:0,phase:'waiting',winner:null,serve:0,lastHit:[-1e9,-1e9]});
-export function reset(g){const {players,mode,aiSlot,placement}=g;Object.assign(g,newGame(),{players,mode,aiSlot,placement});if(placement==='room')initRoom(g);else delete g.depths;g.phase=players.every(Boolean)?'ready':'waiting';if(mode==='solo'&&aiSlot!==null)g.serve=1-aiSlot;}
+export function reset(g){const {players,mode,aiSlot,placement}=g;Object.assign(g,newGame(),{players,mode,aiSlot,placement});delete g.training;if(placement==='room')initRoom(g);else delete g.depths;g.phase=players.every(Boolean)?'ready':'waiting';if(mode==='solo'&&aiSlot!==null)g.serve=1-aiSlot;}
 export function record(g,i,kind,reason){g.inputs[i]={seq:++g.inputSeq,kind,reason};}
 export function pose(g,i,position,angle=0,source='touch'){
  if(![0,1].includes(i)||!g.players[i]||i===g.aiSlot||!Number.isFinite(position)||!Number.isFinite(angle))return false;
@@ -24,6 +24,8 @@ export function swingResult(g,i,now,aim=0,power=.5){
  if(![0,1].includes(i)||!g.players[i])return reject('not_joined');
  if(!g.players.every(Boolean)||g.phase==='waiting')return reject('waiting_players');
  if(g.phase==='finished')return reject('finished');
+ // Training without a ball: the gesture is only classified, it never launches a ball (no demo serve).
+ if(g.training&&!g.training.ball)return reject('practice_no_ball');
  if(g.phase==='ready'&&g.serve!==i)return reject('other_serve');
  if(g.placement==='room'&&!roomFresh(g,now))return reject('tracking_lost');
  if(now-g.lastHit[i]<180)return reject('cooldown');
