@@ -10,7 +10,7 @@ import {strikeWindow} from './strike-window.js';
 import {placeRoom,roomLine} from './room-rules.js';
 import {compactAthleteWorld,athleteWorld,racketGeometry} from './athlete3d.js';
 import {racketAxes} from './pose.js';
-import {createHistory,toServer,contactEstimate,contactText} from './sync-diag.js';
+import {createHistory,toServer,contactEstimate,contactText,trackRacket} from './sync-diag.js';
 import {classifyStroke,STROKE_NAMES} from './stroke-classifier.js';
 import {PILOT,DRILL_CUES,FED,drillWindow,drillPhase,feedAt,trialOutcome,summarizeDrill} from './drill.js';
 import {createBodyRecorder} from './body-rec.js';
@@ -20,7 +20,7 @@ let host=null,state=null,connected=false,gen=0,stream=null,pipeline=null,active=
 // P1.4: bounded histories on the SERVER clock. Diagnostic and display only: never an engine input.
 const hands=createHistory({span:4000}),anatomy=createHistory({span:4000}),balls=createHistory({span:4000}),rackets=createHistory({span:4000}),phases=createHistory({span:8000});
 const seenSwings=new Set(),seenGestures=new Set(),pendingGestures=[],latency={camera:[],swing:[],gesture:[]};
-let classRef=null,frameMeta=null,strokeShown=-Infinity,primed=false,gripSeen=null,drill=null,lastCut=0,drillFlash=null;
+let classRef=null,frameMeta=null,strokeShown=-Infinity,primed=false,drill=null,lastCut=0,drillFlash=null;
 const keep=(a,v)=>{a.push(v);if(a.length>300)a.shift();},quant=(a,p)=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return Math.round(s[Math.floor((s.length-1)*p)]);};
 const serverNow=()=>toServer(performance.now(),clock.get())?.t??null,side=()=>human()===0?1:-1;
 captureCanvas.width=320;captureCanvas.height=180;const captureCtx=captureCanvas.getContext('2d');
@@ -38,24 +38,25 @@ $('solo').onclick=async()=>{try{await post('/api/reset',{mode:'solo',immersive:t
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(e=>notice(e.message));
 $('feed').onclick=()=>post('/api/room-feed').catch(e=>notice(e.message));
 // P1.4: server-clock samples of ball, racket frame and game context; new timed swings and gestures.
+const racketGrip={grip:null};
 function onState(s){
  if(!Number.isFinite(s.t))return;const h=s.aiSlot===0?1:0;
  phases.push(s.t,[s.phase==='ready'&&s.serve===h?1:0]);
  if(s.placement==='room'&&s.phase==='playing'&&Number.isFinite(s.ballAt))balls.push(s.ballAt,courtPoint(s.ball.x,s.ball.y,Math.max(4,s.ball.z??8)));
  // A new centring (grip epoch) invalidates every older racket orientation.
- const rk=s.diag?.racket?.[h];if(rk){if(rk.grip!==gripSeen){gripSeen=rk.grip;rackets.clear();}rackets.push(rk.sensed??rk.at,rk.q);}
+ trackRacket(rackets,s.diag?.racket?.[h]??null,s.t,racketGrip);
  for(const w of s.diag?.swings??[]){const k=w.requestId??'a'+w.arrival;if(seenSwings.has(k))continue;seenSwings.add(k);if(primed&&w.slot===h)onSwing(w);}
- for(const g of s.diag?.gestures??[]){const k='g'+g.arrival;if(seenGestures.has(k))continue;seenGestures.add(k);if(primed&&g.slot===h)pendingGestures.push(g);}
+ for(const g of s.diag?.gestures??[]){const k=g.id??'g'+g.arrival;if(seenGestures.has(k))continue;seenGestures.add(k);if(primed&&g.slot===h)pendingGestures.push(g);}
  primed=true;
 }
 const reasonText={serve:'service',return:'frappe acceptée',too_far:'hors zone',out_of_reach:'trop loin',height:'hauteur',tracking_lost:'suivi absent',cooldown:'trop rapprochée',other_turn:'pas ton tour',other_serve:'service adverse'};
 function onSwing(w){
  if(Number.isFinite(w.detect)){const l=w.arrival-w.detect;keep(latency.swing,l);text('timing','Frappe ('+(reasonText[w.reason]??w.reason)+') : détection téléphone → serveur '+Math.round(l)+' ms ±'+Math.round(w.uncertainty)+' · médiane '+quant(latency.swing,.5)+' ms');}
  else text('timing','Frappe ('+(reasonText[w.reason]??w.reason)+') : heure de détection non transmise (horloge du téléphone absente)');
- drillAttach('swings',{t:w.detect??w.arrival,reason:w.reason,requestId:w.requestId});
+ drillAttach('swings',{t:w.detect??w.arrival,reason:w.reason,requestId:w.requestId,knownAt:w.arrival});
 }
 // Racket head on the court at server time t, from the camera wrist/elbow and the phone frame at that time.
-const heads={at(t,o){const w=hands.at(t,o);if(!w)return null;const q=rackets.at(t,{maxGap:150,interpolate:false}),axes=q?racketAxes(q.value,side()):null;return {value:racketGeometry(w.value.slice(0,3),w.value.slice(3,6),side(),state?.poses?.[human()]?.angle??0,axes).head,gap:w.gap};}};
+const heads={at(t,o){const w=hands.at(t,o);if(!w)return null;const q=rackets.at(t,{maxGap:150,interpolate:false}),axes=q?racketAxes(q.value,side()):null;return {value:racketGeometry(w.value.slice(0,3),w.value.slice(3,6),side(),state?.poses?.[human()]?.angle??0,axes).head,gap:w.gap,source:axes?'phone':'forearm'};}};
 function processGestures(){
  const now=serverNow();
  while(pendingGestures.length){const e=pendingGestures[0];if(e.peak!==null&&now!==null&&now<e.peak+300)return;pendingGestures.shift();showStroke(e);}
@@ -67,31 +68,35 @@ function showStroke(e){
  // The requested label of a drill trial is NEVER given to the classifier.
  const c=classifyStroke({features,samples:aligned?anatomy.window(e.start-400,e.end+300).map(s=>({t:s.t,pose:s.value})):[],context:{serve:timed&&phases.window(e.start-600,e.start-1).at(-1)?.value[0]===1,hand:$('hand').value}});
  if(!timed)c.reasons.push('horloge du téléphone absente : caméra non alignée');else if(!aligned)c.reasons.push('horloges imprécises (±'+Math.round(unc)+' ms) : caméra non utilisée');
- const contact=aligned&&balls.at(e.peak,{maxGap:120})?contactEstimate({t:e.peak,uncertainty:unc,hand:heads,ball:balls,compact:compact()}):null;
+ // Always shown: 'non observable' with its reason rather than hidden when a clock or the ball is missing.
+ const contact=aligned?contactEstimate({t:e.peak,uncertainty:unc,hand:heads,ball:balls,compact:compact()}):{t:e.peak,status:'unobservable',uncertainty:Number.isFinite(unc)?unc:null,reasons:[timed?'horloges imprécises : caméra non alignée':'horloge du téléphone absente']};
  const shownAt=serverNow();if(timed&&shownAt!==null)keep(latency.gesture,shownAt-e.peak);
  strokeShown=performance.now();$('stroke').hidden=false;$('stroke').className='stroke '+c.label;
  text('stroke',c.label==='unknown'||c.label==='no_stroke'?STROKE_NAMES[c.label]+'\n'+(c.label==='unknown'?c.reasons.at(-1):'rotation faible'):STROKE_NAMES[c.label]+' détecté\n'+SOURCES[c.sources]+' · indice '+c.confidence.toFixed(2));
  $('contact').hidden=!contact;if(contact)text('contact',contactText(contact,side(),compact()));
  text('strokeWhy','Geste candidat (expérimental, sans effet sur le jeu) : '+STROKE_NAMES[c.label]+(c.candidate?' (candidat '+STROKE_NAMES[c.candidate]+')':'')+' · '+SOURCES[c.sources]+' · indice heuristique '+c.confidence.toFixed(2)+' (pas une probabilité validée) · '+c.reasons.join(' · '));
- if(timed)drillAttach('gestures',{peak:e.peak,predicted:c.label,confidence:c.confidence,sources:c.sources,rotation:features.peakRotation,requestId:e.requestId,shadow:e.shadow});else drillUnattributed(e.arrival);
+ const trialId=timed?drillAttach('gestures',{peak:e.peak,predicted:c.label,confidence:c.confidence,sources:c.sources,rotation:features.peakRotation,requestId:e.requestId,shadow:e.shadow,knownAt:shownAt}):drillUnattributed(e.arrival);
  const ev=c.evidence,ph=ev?.phone,cam=ev?.camera;
- if(host&&recording)post('/api/diag-label',{series:'0000000000000000',index:0,requested:'none',predicted:c.label,confidence:c.confidence,sources:c.sources,...(timed?{gestureAt:e.peak}:{}),...(e.requestId?{requestId:e.requestId}:{}),...(contact?.status==='estimated'?{contact:{lateral:contact.lateral,height:contact.height}}:{}),
+ if(host&&recording)post('/api/diag-label',{series:'0000000000000000',index:0,requested:'none',predicted:c.label,confidence:c.confidence,sources:c.sources,...(timed?{gestureAt:e.peak}:{}),...(e.requestId?{requestId:e.requestId}:{}),...(e.id?{gestureId:e.id}:{}),...(trialId?{gestureTrialId:trialId}:{}),...(contact?.status==='estimated'?{contact:{lateral:contact.lateral,height:contact.height}}:{}),
   evidence:{upRate:ph?.side===null?null:features.upRate,verticality:ph?.verticality??null,maxY:cam?.observed?cam.maxY:null,cameraSide:cam?.observed?cam.side:null,uncertainty:Number.isFinite(unc)?unc:null}}).catch(()=>{});
 }
 // P1.4.1 guided drill. Ids, windows and the requested label come from the SERVER trial (M1 protocol);
 // detections only fill a trial; a trial without any event is still counted. Nothing starts without
-// the PC recording that the player switched on themselves (consent), and the phone REC is checked by the preflight.
+// the PC recording that the player switched on himself (consent), and the phone REC is checked by the preflight.
+// Returns the id of the trial the event belongs to (traced with the classification), or null.
 function drillAttach(kind,item){
- if(!drill)return;const t=kind==='swings'?item.t:item.peak;
+ if(!drill)return null;const t=kind==='swings'?item.t:item.peak;
  const target=[drill.current,...drill.results].find(r=>r?.window&&Number.isFinite(t)&&t>=r.window.gesture[0]&&t<=r.window.gesture[1]);
- if(!target){drill.outside++;return;}
- if(target.done){target.late++;return;} // arrived after its trial was closed: kept apart, never rewrites the outcome
- target[kind].push(item);drillView();
+ if(!target){drill.outside++;return null;}
+ if(target.done)target.late++; // arrived after its trial was closed: kept apart, never rewrites the outcome
+ else{target[kind].push(item);drillView();}
+ return target.id;
 }
-function drillUnattributed(arrival){const c=drill?.current;if(c?.window&&arrival>=c.window.gesture[0]&&arrival<=c.window.end+1500)c.unattributed++;else if(drill)drill.outside++;}
-function closeTrial(c,status,reason){
- c.status=status;c.reason=reason??null;c.done=true;c.outcome=trialOutcome(c);drill.results.push(c);drill.current=null;drill.index++;rec.cut();
- drillFlash={at:performance.now(),ok:c.outcome.correct,text:status!=='complete'?'ESSAI '+(status==='cancelled'?'ANNULÉ':'INCOMPLET'):c.outcome.correct?'✓ '+(c.label==='noise'?'AUCUNE FRAPPE':DRILL_CUES[c.label]):'✗ '+(c.label==='noise'?(c.outcome.falseTriggers?'FRAPPE DÉCLENCHÉE':'GESTE LU : '+STROKE_NAMES[c.outcome.predicted]?.toUpperCase()):c.outcome.predicted==='none'?'AUCUN GESTE MESURÉ':'LU : '+(STROKE_NAMES[c.outcome.predicted]??c.outcome.predicted).toUpperCase())};
+function drillUnattributed(arrival){const c=drill?.current;if(c?.window&&arrival>=c.window.gesture[0]&&arrival<=c.window.end+1500){c.unattributed++;return c.id;}if(drill)drill.outside++;return null;}
+// closedAt = server time of the trial result: events known after it are late (same rule as pilot-report.mjs).
+function closeTrial(c,status,reason,closedAt=null){
+ c.status=status;c.reason=reason??null;c.done=true;c.outcome=trialOutcome({...c,closedAt});drill.results.push(c);drill.current=null;drill.index++;rec.cut();
+ drillFlash={at:performance.now(),ok:c.outcome.correct,text:status!=='complete'?'ESSAI '+(status==='cancelled'?'ANNULÉ':'INCOMPLET'):c.outcome.validable===false?'? NON VÉRIFIABLE (HORLOGE DU TÉLÉPHONE)':c.outcome.correct?'✓ '+(c.label==='noise'?'AUCUNE FRAPPE':DRILL_CUES[c.label]):'✗ '+(c.label==='noise'?(c.outcome.falseTriggers?'FRAPPE DÉCLENCHÉE':'GESTE LU : '+STROKE_NAMES[c.outcome.predicted]?.toUpperCase()):c.outcome.predicted==='none'?'AUCUN GESTE MESURÉ':'LU : '+(STROKE_NAMES[c.outcome.predicted]??c.outcome.predicted).toUpperCase())};
  if(reason==='Pré-vol expiré'){drill.stop=true;drill.status='Pré-vol expiré : vérifie que l’enregistrement du téléphone est actif.';}
  else if(status!=='complete'&&drill.retries<10&&!drill.stop){drill.program.push(c.label);drill.retries++;}
 }
@@ -108,7 +113,7 @@ async function drillStep(){
   }
   const c=drill.current,v=(await post('/api/trial',{action:'status'})).trial;drill.view=v;
   if(!v||v.id!==c.id){closeTrial(c,'error','Essai introuvable sur le serveur');return;}
-  if(v.result){closeTrial(c,v.result.status,v.result.reason);return;}
+  if(v.result){closeTrial(c,v.result.status,v.result.reason,v.result.recordedAt);return;}
   if(v.phase==='preflight'){if(performance.now()-lastCut>=2000){rec.cut();lastCut=performance.now();}if(v.ready&&!drill.stop){const s=(await post('/api/trial',{action:'start',trialId:c.id})).trial;c.window=drillWindow(s.started);}return;}
   if(!c.window&&Number.isFinite(v.started))c.window=drillWindow(v.started);
   // One cut when the trial ends so its frames reach the server before it closes (see controller.js).
@@ -126,7 +131,7 @@ function drillView(){
  if(!drill){text('drillStatus','Séance guidée : 40 essais sur le court (coups droits, revers, services, smashs, déplacements sans frappe). Démarre l’enregistrement du PC et celui du téléphone d’abord.');text('drillSummary','');return;}
  const c=drill.current,v=drill.view,s=summarizeDrill(drill.results.map(r=>r.outcome));
  text('drillStatus',(drill.finished?'Séance terminée':'Essai '+Math.min(drill.index+1,drill.program.length)+'/'+drill.program.length+(c?' · '+DRILL_CUES[c.label]+' · '+(c.window?drillPhase(c.window,serverNow())??'départ':'vérification des 3 sources')+(c.status==='preflight'&&v?.counts?' (téléphone '+v.counts.motion+'/'+v.counts.orientation+' · corps '+v.counts.body+' · jeu '+v.counts.game+')':''):''))+(c?.feedError?' · balle non présentée : '+c.feedError:'')+(drill.status?' · '+drill.status:''));
- text('drillSummary',Object.entries(s.per).map(([l,p])=>DRILL_CUES[l].toLowerCase()+' '+p.correct+'/'+p.n+(p.notComplete?' (+'+p.notComplete+' non complets)':'')).join(' · ')+(s.complete?' · inversions CD↔RV '+s.swaps+' · frappes fantômes '+s.falseTriggers+' · services manqués '+s.missedServes+' · doublons '+s.duplicates:'')+(drill.outside?' · hors essai '+drill.outside:'')+(drill.results.some(r=>r.late)?' · tardifs '+drill.results.reduce((a,r)=>a+r.late,0):''));
+ text('drillSummary',Object.entries(s.per).map(([l,p])=>DRILL_CUES[l].toLowerCase()+' '+p.correct+'/'+p.n+(p.notComplete?' (+'+p.notComplete+' non complets)':'')+(p.unverifiable?' (+'+p.unverifiable+' sans horloge)':'')).join(' · ')+(s.complete?' · inversions CD↔RV '+s.swaps+' · frappes fantômes '+s.falseTriggers+(s.noTrigger.n?' (non-frappes sans frappe déclenchée '+s.noTrigger.ok+'/'+s.noTrigger.n+')':'')+' · frappes non déclenchées '+s.missedSwings+' · services manqués '+s.missedServes+' · doublons '+s.duplicates:'')+(drill.outside?' · hors essai '+drill.outside:'')+(late=>late?' · tardifs '+late:'')(drill.results.reduce((a,r)=>a+r.late+(r.outcome?.late??0),0)));
  $('drill').textContent=drill.finished?'Nouvelle séance guidée':'Séance en cours…';
 }
 $('drill').onclick=()=>{if(drill&&!drill.finished)return;drill={program:[...PILOT],index:0,results:[],current:null,outside:0,retries:0,stop:false,finished:false,busy:false,status:null,view:null};drillView();};
@@ -207,11 +212,12 @@ function acceptPose(r){
  preview();
 }
 // P1.4: same world as the court display (anchor = served position), stamped with the frame time.
+// A frame without a measure (body lost, wrist hidden) pushes a LOSS marker: no interpolation across it.
 function record(frameT,measured){
- const srv=toServer(frameT,clock.get());if(!srv||!cal||!measured)return;
- const anat=classRef?compactPose(points,rawWorld,classRef):null;if(anat)anatomy.push(srv.t,anat);
- if(!room())return;const h=human(),s=side(),anchor=courtPoint(roomLine(state,h),state.paddles[h]),w=(compact()?compactAthleteWorld:athleteWorld)(measured,anchor,s),j=$('hand').value==='left'?15:16;
- if(w?.[j]&&w[j-2])hands.push(srv.t,[...w[j],...w[j-2]]);
+ const srv=toServer(frameT,clock.get());if(!srv||!cal)return;
+ const anat=measured&&classRef?compactPose(points,rawWorld,classRef):null;anatomy.push(srv.t,anat??null);
+ if(!room())return;const h=human(),s=side(),anchor=measured?courtPoint(roomLine(state,h),state.paddles[h]):null,w=measured?(compact()?compactAthleteWorld:athleteWorld)(measured,anchor,s):null,j=$('hand').value==='left'?15:16;
+ hands.push(srv.t,w?.[j]&&w[j-2]?[...w[j],...w[j-2]]:null);
 }
 function preview(){const w=320,h=180;ctx.clearRect(0,0,w,h);ctx.drawImage(captureCanvas,0,0,w,h);for(const [a,b] of BONES){const p=points?.[a],q=points?.[b];if(p?.visibility>=.65&&q?.visibility>=.65){ctx.strokeStyle='#d5f780';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo((1-p.x)*w,p.y*h);ctx.lineTo((1-q.x)*w,q.y*h);ctx.stroke();}}for(const i of [11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32]){const p=points?.[i];if(p?.visibility>=.65){ctx.beginPath();ctx.fillStyle='#fbdb7a';ctx.arc((1-p.x)*w,p.y*h,2.4,0,2*Math.PI);ctx.fill();}}}
 function drawOverlay(joints){
@@ -227,7 +233,7 @@ async function stopRecording(){if(!recording)return;recording=false;rec.stop();r
 $('record').onclick=async()=>{if(recording){await stopRecording();return;}recordBusy=true;controls();try{const sync=await clock.sync();if(!sync||sync.rtt>150||!active||!room())throw Error('Synchronisation ou suivi indisponible');await post('/api/trace',{on:true});if(!active){await post('/api/trace',{on:false});return;}recording=true;rec.start();beat=performance.now();lastSync=beat;$('record').textContent='Arrêter l’enregistrement';notice('Articulations et jeu enregistrés sur le PC. Active aussi l’enregistrement du téléphone pour les trois sources.');}catch(e){notice(e.message);}finally{recordBusy=false;controls();}};
 let lastUi=0,lastVisual=0,visualFps=0;
 // Phone racket frame if fresh (server clock), else null: the forearm racket is then drawn and named.
-function racketNow(){const now=serverNow(),q=rackets.last();return now!==null&&q&&now-q.t<400?racketAxes(q.value,side()):null;}
+function racketNow(){const now=serverNow(),q=rackets.last();return now!==null&&q?.value&&now-q.t<400?racketAxes(q.value,side()):null;}
 function updateUi(t){const actual=live(t),c=calibration;let cue='',hit=false;
  if(c){const n=Math.ceil(Math.max(0,(c.compact?3000:5000)-(t-c.start))/1000),list=c.compact?compactSteps:steps;cue=list[c.step]+' · '+(n||c.reason);camera('Repère '+(c.step+1)+'/'+list.length+' — '+list[c.step].toLowerCase()+' · '+(n?'attente':c.reason.toLowerCase()));}
  else if(drill?.current){const d=drill.current,p=d.window?drillPhase(d.window,serverNow()):null,name=DRILL_CUES[d.label];
