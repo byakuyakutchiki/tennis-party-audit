@@ -1,6 +1,6 @@
-# Tennis Party — instantané technique public P1.4.3
+# Tennis Party — instantané technique public P1.5.2
 
-Référence de code : `11c7aac14441fdc65559e3ba902fe6d15157004c`. Contre-expertise 0082-D, ciblée sur orientation téléphone/raquette, contact et affichage TV. Sources exactes sélectionnées ; un prénom dans un commentaire de play.js est anonymisé sans changer les lignes ni la logique. Aucun fichier de capture, rapport privé, donnée de joueur ou secret.
+Référence de code : `56a650c55fd970ad77e4d78a6d47a0cd1895fd6c`. Contre-expertise 0093-D P1.6, ciblée sur profondeur du court, temps de préparation, contact balle-cordage et assistance mesurée de frappe. Sources exactes sélectionnées ; un prénom dans un commentaire de play.js est anonymisé sans changer les lignes ni la logique. Aucun fichier de capture, rapport privé, donnée de joueur ou secret.
 
 ## Sources incluses dans le relais
 
