@@ -33,6 +33,7 @@ PATHS = (
     'public/room-rules.js',
     'public/strike-window.js',
     'engine.mjs',
+    'server.mjs',
 )
 SYSTEM = '''Tu es DeepSeek, troisième auditeur technique indépendant de Tennis Party.
 Le joueur veut jouer dans un petit salon, sur TV, avec le squelette réellement
